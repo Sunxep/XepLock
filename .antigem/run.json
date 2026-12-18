@@ -1,0 +1,5 @@
+{
+  "name": "XepLock",
+  "type": "android",
+  "command": "JAVA_HOME=/data/data/ai.antigem/files/usr/lib/jvm/java-21-openjdk/ ANDROID_HOME=/data/user/0/ai.antigem/files/home/android-sdk ./gradlew assembleDebug"
+}

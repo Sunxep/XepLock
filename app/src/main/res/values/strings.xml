@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">XepLock</string>
+    <string name="accessibility_description">XepLock uses this service to detect when a locked app is opened so it can show the PIN screen. It does not read your screen content.</string>
+</resources>
