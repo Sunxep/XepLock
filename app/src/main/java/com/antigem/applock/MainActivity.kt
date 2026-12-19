@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,7 +72,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -84,6 +84,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executor
 
 data class AppEntry(
@@ -371,12 +373,23 @@ private fun MainScreen(
     val wallpaperLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            pendingWallpaperUri = uri.toString()
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            try {
+                val file = File(context.filesDir, "lock_wallpaper.img")
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalArgumentException("Cannot read image")
+                input.use { inputStream ->
+                    FileOutputStream(file).use { output -> inputStream.copyTo(output) }
+                }
+                withContext(Dispatchers.Main) {
+                    wallpaperScale = 1f
+                    wallpaperOffsetY = 0f
+                    pendingWallpaperUri = Uri.fromFile(file).toString()
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { toast = "Could not load that image" }
+            }
         }
     }
 
@@ -387,22 +400,31 @@ private fun MainScreen(
         }
     }
 
-    fun refresh() {
+    fun refreshApps(includeSystem: Boolean = showSystemApps) {
         scope.launch {
             loading = true
-            apps = loadApps(context, showSystemApps)
-            loading = false
-            serviceEnabled = isAccessibilityEnabled(context)
-            pinSet = Prefs.isPinSet(context)
-            fingerprintEnabled = Prefs.isFingerprintEnabled(context)
-            fingerprintCount = Prefs.getFingerprintCount(context)
-            wallpaperUri = Prefs.getWallpaperUri(context)
-            wallpaperScale = Prefs.getWallpaperScale(context)
-            wallpaperOffsetY = Prefs.getWallpaperOffsetY(context)
-            lockTitle = Prefs.getLockTitle(context)
-            lockEmoji = Prefs.getLockEmoji(context)
-            appPassword = Prefs.getAppPassword(context)
+            try {
+                apps = loadApps(context, includeSystem)
+            } catch (e: Exception) {
+                apps = emptyList()
+                toast = "Could not load apps: ${e.message ?: "unknown error"}"
+            } finally {
+                loading = false
+            }
         }
+    }
+
+    fun refreshSettings() {
+        serviceEnabled = isAccessibilityEnabled(context)
+        pinSet = Prefs.isPinSet(context)
+        fingerprintEnabled = Prefs.isFingerprintEnabled(context)
+        fingerprintCount = Prefs.getFingerprintCount(context)
+        wallpaperUri = Prefs.getWallpaperUri(context)
+        wallpaperScale = Prefs.getWallpaperScale(context)
+        wallpaperOffsetY = Prefs.getWallpaperOffsetY(context)
+        lockTitle = Prefs.getLockTitle(context)
+        lockEmoji = Prefs.getLockEmoji(context)
+        appPassword = Prefs.getAppPassword(context)
     }
 
     val currentEnrollRequested by rememberUpdatedState(enrollRequested)
@@ -417,28 +439,13 @@ private fun MainScreen(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (currentEnrollRequested) onEnrollReturned()
-                scope.launch {
-                    loading = true
-                    apps = loadApps(context, currentShowSystemApps)
-                    loading = false
-                }
-                serviceEnabled = isAccessibilityEnabled(context)
-                pinSet = Prefs.isPinSet(context)
-                fingerprintEnabled = Prefs.isFingerprintEnabled(context)
-                fingerprintCount = Prefs.getFingerprintCount(context)
-                wallpaperUri = Prefs.getWallpaperUri(context)
-                wallpaperScale = Prefs.getWallpaperScale(context)
-                wallpaperOffsetY = Prefs.getWallpaperOffsetY(context)
-                lockTitle = Prefs.getLockTitle(context)
-                lockEmoji = Prefs.getLockEmoji(context)
-                appPassword = Prefs.getAppPassword(context)
+                refreshApps(currentShowSystemApps)
+                refreshSettings()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-
-    LaunchedEffect(showSystemApps) { refresh() }
 
     LaunchedEffect(pendingFingerprintConfirm) {
         if (!pendingFingerprintConfirm) return@LaunchedEffect
@@ -524,6 +531,11 @@ private fun MainScreen(
         )
     }
 
+    val filtered = apps.filter {
+        it.label.contains(query, ignoreCase = true) ||
+            it.packageName.contains(query, ignoreCase = true)
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -536,207 +548,234 @@ private fun MainScreen(
         }
     ) { inner ->
         Box(modifier = Modifier.fillMaxSize().padding(inner)) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (serviceEnabled && pinSet)
-                            MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.errorContainer
-                    )
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = if (serviceEnabled && pinSet) "Protection active" else "Setup needed",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (serviceEnabled && pinSet)
+                                MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.errorContainer
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text("XepLock app password: set", style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { showChangeAppPasswordDialog = true }) {
-                            Text("Change app password")
-                        }
-                        if (!pinSet) {
-                            Text("Set a PIN to protect your apps.", style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { showPinDialog = true }) { Text("Set PIN") }
-                        } else {
-                            Text("PIN: set", style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { showPinDialog = true }) { Text("Change PIN") }
-                        }
-                        if (!serviceEnabled) {
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                "Enable Accessibility so XepLock can detect locked apps.",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            TextButton(onClick = {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            }) { Text("Open Accessibility Settings") }
-                        } else {
-                            Text("Accessibility service: enabled", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("Unlock options", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Fingerprint, contentDescription = null)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Fingerprint unlock", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    text = if (fingerprintEnabled && fingerprintCount > 0)
-                                        "On — $fingerprintCount/${Prefs.MAX_FINGERPRINTS} slots, tap to unlock"
-                                    else "Off — add a fingerprint first",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = fingerprintEnabled && fingerprintCount > 0,
-                                enabled = fingerprintCount > 0,
-                                onCheckedChange = { checked ->
-                                    Prefs.setFingerprintEnabled(context, checked)
-                                    fingerprintEnabled = checked
-                                }
-                            )
-                        }
-                        Text(
-                            text = "Uses Android system fingerprints; XepLock tracks up to ${Prefs.MAX_FINGERPRINTS} slots but cannot isolate them from phone unlock.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (!pinSet) toast = "Set a PIN first"
-                                    else if (fingerprintCount >= Prefs.MAX_FINGERPRINTS) {
-                                        toast = "Maximum of ${Prefs.MAX_FINGERPRINTS} fingerprints reached"
-                                    } else {
-                                        showVerifyPinDialog = true
-                                    }
-                                },
-                                enabled = fingerprintCount < Prefs.MAX_FINGERPRINTS && pinSet
-                            ) { Text("Add fingerprint") }
-                            if (fingerprintCount > 0) {
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = {
-                                    Prefs.clearFingerprints(context)
-                                    fingerprintCount = 0
-                                    fingerprintEnabled = false
-                                    toast = "Fingerprint slots cleared"
-                                }) { Text("Clear all") }
-                            }
-                        }
-
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Wallpaper, contentDescription = null)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Lock wallpaper", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    text = if (wallpaperUri.isNullOrEmpty()) "Default gradient"
-                                    else "Zoom ${"%.1f".format(wallpaperScale)}x · shift ${wallpaperOffsetY.toInt()}dp",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            OutlinedButton(onClick = { wallpaperLauncher.launch("image/*") }) { Text("Choose") }
-                            if (!wallpaperUri.isNullOrEmpty()) {
-                                Spacer(Modifier.width(6.dp))
-                                TextButton(onClick = { pendingWallpaperUri = wallpaperUri }) { Text("Adjust") }
-                                TextButton(onClick = {
-                                    Prefs.setWallpaperUri(context, null)
-                                    wallpaperUri = null
-                                }) { Text("Reset") }
-                            }
-                        }
-
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("Lock page text", style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = lockTitle,
-                            onValueChange = { lockTitle = it },
-                            label = { Text("Title") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = lockEmoji,
-                            onValueChange = { lockEmoji = it },
-                            label = { Text("Emoji") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("$lockEmoji  $lockTitle", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.width(12.dp))
-                            TextButton(onClick = {
-                                Prefs.setLockPageText(context, lockTitle, lockEmoji)
-                                lockTitle = Prefs.getLockTitle(context)
-                                lockEmoji = Prefs.getLockEmoji(context)
-                                toast = "Lock page text saved"
-                            }) { Text("Save") }
-                        }
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(12.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Apps (${apps.size})",
+                                text = if (serviceEnabled && pinSet) "Protection active" else "Setup needed",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
+                                fontWeight = FontWeight.Bold
                             )
-                            Text("Show system", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = showSystemApps, onCheckedChange = { showSystemApps = it })
+                            Spacer(Modifier.height(6.dp))
+                            Text("XepLock app password: set", style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { showChangeAppPasswordDialog = true }) {
+                                Text("Change app password")
+                            }
+                            if (!pinSet) {
+                                Text("Set a PIN to protect your apps.", style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { showPinDialog = true }) { Text("Set PIN") }
+                            } else {
+                                Text("PIN: set", style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { showPinDialog = true }) { Text("Change PIN") }
+                            }
+                            if (!serviceEnabled) {
+                                Text(
+                                    "Enable Accessibility so XepLock can detect locked apps.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                TextButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                }) { Text("Open Accessibility Settings") }
+                            } else {
+                                Text("Accessibility service: enabled", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            label = { Text("Search apps") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        if (loading) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    }
+                }
+
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Unlock options", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Fingerprint, contentDescription = null)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Fingerprint unlock", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = if (fingerprintEnabled && fingerprintCount > 0)
+                                            "On — $fingerprintCount/${Prefs.MAX_FINGERPRINTS} slots, tap to unlock"
+                                        else "Off — add a fingerprint first",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = fingerprintEnabled && fingerprintCount > 0,
+                                    enabled = fingerprintCount > 0,
+                                    onCheckedChange = { checked ->
+                                        Prefs.setFingerprintEnabled(context, checked)
+                                        fingerprintEnabled = checked
+                                    }
+                                )
+                            }
+                            Text(
+                                text = "Uses Android system fingerprints; XepLock tracks up to ${Prefs.MAX_FINGERPRINTS} slots but cannot isolate them from phone unlock.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!pinSet) toast = "Set a PIN first"
+                                        else if (fingerprintCount >= Prefs.MAX_FINGERPRINTS) {
+                                            toast = "Maximum of ${Prefs.MAX_FINGERPRINTS} fingerprints reached"
+                                        } else {
+                                            showVerifyPinDialog = true
+                                        }
+                                    },
+                                    enabled = fingerprintCount < Prefs.MAX_FINGERPRINTS && pinSet
+                                ) { Text("Add fingerprint") }
+                                if (fingerprintCount > 0) {
+                                    Spacer(Modifier.width(8.dp))
+                                    TextButton(onClick = {
+                                        Prefs.clearFingerprints(context)
+                                        fingerprintCount = 0
+                                        fingerprintEnabled = false
+                                        toast = "Fingerprint slots cleared"
+                                    }) { Text("Clear all") }
+                                }
+                            }
+
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Wallpaper, contentDescription = null)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Lock wallpaper", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = if (wallpaperUri.isNullOrEmpty()) "Default gradient"
+                                        else "Zoom ${"%.1f".format(wallpaperScale)}x · shift ${wallpaperOffsetY.toInt()}dp",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                OutlinedButton(onClick = { wallpaperLauncher.launch("image/*") }) { Text("Choose") }
+                                if (!wallpaperUri.isNullOrEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    TextButton(onClick = { pendingWallpaperUri = wallpaperUri }) { Text("Adjust") }
+                                    TextButton(onClick = {
+                                        Prefs.setWallpaperUri(context, null)
+                                        wallpaperUri = null
+                                    }) { Text("Reset") }
+                                }
+                            }
+
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            Text("Lock page text", style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = lockTitle,
+                                onValueChange = { lockTitle = it },
+                                label = { Text("Title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = lockEmoji,
+                                onValueChange = { if (it.length <= 8) lockEmoji = it },
+                                label = { Text("Emoji") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("$lockEmoji  $lockTitle", style = MaterialTheme.typography.bodyMedium)
+                                Spacer(Modifier.width(12.dp))
+                                TextButton(onClick = {
+                                    Prefs.setLockPageText(context, lockTitle, lockEmoji)
+                                    lockTitle = Prefs.getLockTitle(context)
+                                    lockEmoji = Prefs.getLockEmoji(context)
+                                    toast = "Lock page text saved"
+                                }) { Text("Save") }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "Apps (${apps.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("Show system", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = showSystemApps,
+                                    onCheckedChange = { enabled ->
+                                        showSystemApps = enabled
+                                        refreshApps(enabled)
+                                    }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("Search apps") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                if (loading) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().height(80.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text("Loading apps...")
                             }
-                        } else {
-                            val filtered = apps.filter {
-                                it.label.contains(query, ignoreCase = true) ||
-                                    it.packageName.contains(query, ignoreCase = true)
-                            }
-                            LazyColumn(modifier = Modifier.fillMaxSize().weight(1f)) {
-                                items(filtered, key = { it.packageName }) { app ->
-                                    AppRow(
-                                        app = app,
-                                        onToggle = { locked ->
-                                            if (!pinSet) {
-                                                showPinDialog = true
-                                            } else {
-                                                Prefs.setLocked(context, app.packageName, locked)
-                                                apps = apps.map {
-                                                    if (it.packageName == app.packageName) it.copy(isLocked = locked) else it
-                                                }
+                        }
+                    }
+                } else if (filtered.isEmpty()) {
+                    item {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "No apps found. Try the search box or turn on Show system apps.",
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                } else {
+                    items(filtered, key = { it.packageName }) { app ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column {
+                                AppRow(
+                                    app = app,
+                                    onToggle = { locked ->
+                                        if (!pinSet) {
+                                            showPinDialog = true
+                                        } else {
+                                            Prefs.setLocked(context, app.packageName, locked)
+                                            apps = apps.map {
+                                                if (it.packageName == app.packageName) it.copy(isLocked = locked) else it
                                             }
                                         }
-                                    )
-                                    HorizontalDivider()
-                                }
+                                    }
+                                )
+                                HorizontalDivider()
                             }
                         }
                     }
@@ -764,7 +803,7 @@ private fun MainScreen(
 @Composable
 private fun AppRow(app: AppEntry, onToggle: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val bmp = remember(app.packageName) { app.icon.toBitmap(72, 72).asImageBitmap() }
@@ -1005,37 +1044,60 @@ private suspend fun loadApps(context: Context, includeSystem: Boolean): List<App
     withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val locked = Prefs.getLockedPackages(context)
-        val entries = if (includeSystem) {
-            pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                .filter { it.packageName != context.packageName }
-                .map { info ->
-                    AppEntry(
-                        label = pm.getApplicationLabel(info).toString(),
-                        packageName = info.packageName,
-                        icon = pm.getApplicationIcon(info),
-                        isLocked = locked.contains(info.packageName)
-                    )
-                }
-        } else {
-            val intent = Intent(Intent.ACTION_MAIN, null).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-            pm.queryIntentActivities(intent, 0)
-                .map { ri ->
-                    val pkg = ri.activityInfo.packageName
-                    AppEntry(
-                        label = ri.loadLabel(pm)?.toString() ?: pkg,
-                        packageName = pkg,
-                        icon = ri.loadIcon(pm),
-                        isLocked = locked.contains(pkg)
-                    )
-                }
+        val fallbackIcon = context.getDrawable(android.R.drawable.sym_def_app_icon)
+            ?: android.graphics.drawable.ColorDrawable(android.graphics.Color.GRAY)
+
+        // One broken app must never hide every other app.
+        fun entryOf(packageName: String, label: String, loadIcon: () -> android.graphics.drawable.Drawable): AppEntry? =
+            runCatching {
+                AppEntry(
+                    label = label.ifBlank { packageName },
+                    packageName = packageName,
+                    icon = safeIcon(loadIcon, fallbackIcon),
+                    isLocked = locked.contains(packageName)
+                )
+            }.getOrNull()
+
+        fun installedEntry(info: android.content.pm.ApplicationInfo): AppEntry? {
+            if (info.packageName == context.packageName) return null
+            val label = runCatching { pm.getApplicationLabel(info).toString() }
+                .getOrDefault(info.packageName)
+            return entryOf(info.packageName, label) { pm.getApplicationIcon(info) }
         }
+
+        val entries = if (includeSystem) {
+            runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }
+                .getOrDefault(emptyList())
+                .mapNotNull { installedEntry(it) }
+        } else {
+            val launcher = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+            val launchable = runCatching { pm.queryIntentActivities(launcher, 0) }
+                .getOrDefault(emptyList())
+            if (launchable.isNotEmpty()) {
+                launchable.mapNotNull { ri ->
+                    val pkg = ri.activityInfo.packageName
+                    if (pkg == context.packageName) return@mapNotNull null
+                    val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+                    entryOf(pkg, label) { ri.loadIcon(pm) }
+                }
+            } else {
+                // Fallback for devices where the launcher query is restricted.
+                runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }
+                    .getOrDefault(emptyList())
+                    .mapNotNull { installedEntry(it) }
+            }
+        }
+
         entries
             .filter { it.packageName != context.packageName }
             .distinctBy { it.packageName }
             .sortedWith(compareBy({ !it.isLocked }, { it.label.lowercase() }))
     }
+
+private fun safeIcon(
+    load: () -> android.graphics.drawable.Drawable,
+    fallback: android.graphics.drawable.Drawable,
+): android.graphics.drawable.Drawable = runCatching(load).getOrDefault(fallback)
 
 private fun isAccessibilityEnabled(context: Context): Boolean {
     val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager

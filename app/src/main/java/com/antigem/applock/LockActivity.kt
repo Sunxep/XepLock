@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material3.ButtonDefaults
@@ -56,7 +58,8 @@ class LockActivity : FragmentActivity() {
         const val EXTRA_LOCKED_PKG = "locked_pkg"
     }
 
-    private var lockedPkg: String? = null
+    private var lockedPkg by mutableStateOf<String?>(null)
+    private var biometricError by mutableStateOf<String?>(null)
     private var biometricPrompt: BiometricPrompt? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,7 +93,11 @@ class LockActivity : FragmentActivity() {
                             false
                         }
                     },
-                    onFingerprint = { showBiometricPrompt() },
+                    biometricError = biometricError,
+                    onFingerprint = {
+                        biometricError = null
+                        showBiometricPrompt()
+                    },
                     onCancel = { goHome() }
                 )
             }
@@ -113,7 +120,22 @@ class LockActivity : FragmentActivity() {
         val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 super.onAuthenticationSucceeded(result)
+                biometricError = null
                 unlock()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                    errorCode != BiometricPrompt.ERROR_CANCELED
+                ) {
+                    biometricError = errString.toString()
+                }
+            }
+
+            override fun onAuthenticationFailed() {
+                super.onAuthenticationFailed()
+                biometricError = "Fingerprint did not match"
             }
         })
         biometricPrompt = prompt
@@ -152,6 +174,7 @@ private fun LockScreen(
     wallpaperOffsetY: Float,
     fingerprintEnabled: Boolean,
     pinLength: Int,
+    biometricError: String?,
     onUnlock: (String) -> Boolean,
     onFingerprint: () -> Unit,
     onCancel: () -> Unit,
@@ -190,6 +213,7 @@ private fun LockScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(inner)
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -272,6 +296,15 @@ private fun LockScreen(
                         Icon(Icons.Default.Fingerprint, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
                         Text("Unlock with fingerprint")
+                    }
+                    if (biometricError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            biometricError,
+                            color = Color(0xFFFFB4AB),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
                 TextButton(onClick = onCancel) {

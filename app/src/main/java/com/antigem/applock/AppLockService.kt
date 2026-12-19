@@ -3,12 +3,13 @@ package com.antigem.applock
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
+import java.util.concurrent.ConcurrentHashMap
 
 class AppLockService : AccessibilityService() {
 
     companion object {
         // Packages the user has unlocked in this session (re-locked when they leave).
-        private val unlockedSession = mutableSetOf<String>()
+        private val unlockedSession = ConcurrentHashMap.newKeySet<String>()
         @Volatile private var lastForeground: String? = null
 
         fun markUnlocked(packageName: String) {
