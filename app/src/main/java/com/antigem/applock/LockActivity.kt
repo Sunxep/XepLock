@@ -74,7 +74,11 @@ class LockActivity : FragmentActivity() {
             AppLockTheme {
                 LockScreen(
                     packageName = lockedPkg ?: "App",
+                    lockTitle = Prefs.getLockTitle(this),
+                    lockEmoji = Prefs.getLockEmoji(this),
                     wallpaperUri = Prefs.getWallpaperUri(this),
+                    wallpaperScale = Prefs.getWallpaperScale(this),
+                    wallpaperOffsetY = Prefs.getWallpaperOffsetY(this),
                     fingerprintEnabled = canUseFingerprint() && Prefs.isFingerprintEnabled(this) && Prefs.getFingerprintCount(this) > 0,
                     pinLength = Prefs.getPin(this)?.length ?: 4,
                     onUnlock = { pin ->
@@ -141,7 +145,11 @@ class LockActivity : FragmentActivity() {
 @Composable
 private fun LockScreen(
     packageName: String,
+    lockTitle: String,
+    lockEmoji: String,
     wallpaperUri: String?,
+    wallpaperScale: Float,
+    wallpaperOffsetY: Float,
     fingerprintEnabled: Boolean,
     pinLength: Int,
     onUnlock: (String) -> Boolean,
@@ -162,28 +170,17 @@ private fun LockScreen(
 
     Scaffold { inner ->
         Box(modifier = Modifier.fillMaxSize()) {
+            WallpaperImage(
+                uri = wallpaperUri,
+                scale = wallpaperScale,
+                offsetY = wallpaperOffsetY,
+                modifier = Modifier.fillMaxSize()
+            )
             if (!wallpaperUri.isNullOrEmpty()) {
-                Image(
-                    painter = rememberAsyncImagePainter(wallpaperUri),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
                             listOf(Color.Black.copy(alpha = 0.25f), Color.Black.copy(alpha = 0.75f))
-                        )
-                    )
-                )
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.background
-                            )
                         )
                     )
                 )
@@ -197,10 +194,10 @@ private fun LockScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text(text = "🔒", fontSize = 48.sp)
+                Text(text = lockEmoji, fontSize = 48.sp)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "App Locked",
+                    text = lockTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
