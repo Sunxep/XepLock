@@ -31,7 +31,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +75,7 @@ class LockActivity : FragmentActivity() {
                 LockScreen(
                     packageName = lockedPkg ?: "App",
                     wallpaperUri = Prefs.getWallpaperUri(this),
-                    fingerprintEnabled = canUseFingerprint() && Prefs.isFingerprintEnabled(this),
+                    fingerprintEnabled = canUseFingerprint() && Prefs.isFingerprintEnabled(this) && Prefs.getFingerprintCount(this) > 0,
                     pinLength = Prefs.getPin(this)?.length ?: 4,
                     onUnlock = { pin ->
                         val real = Prefs.getPin(this)
@@ -159,10 +158,6 @@ private fun LockScreen(
                 input = ""
             }
         }
-    }
-
-    LaunchedEffect(fingerprintEnabled) {
-        if (fingerprintEnabled) onFingerprint()
     }
 
     Scaffold { inner ->
@@ -279,7 +274,7 @@ private fun LockScreen(
                     OutlinedButton(onClick = onFingerprint) {
                         Icon(Icons.Default.Fingerprint, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
-                        Text("Use fingerprint")
+                        Text("Unlock with fingerprint")
                     }
                 }
                 TextButton(onClick = onCancel) {
