@@ -1,5 +1,6 @@
 package com.antigem.applock
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
@@ -32,8 +33,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +83,10 @@ class LockActivity : FragmentActivity() {
 
         setContent {
             AppLockTheme {
-                LockScreen(
-                    packageName = lockedPkg ?: "App",
+                val pkg = lockedPkg
+                key(pkg) {
+                    LockScreen(
+                    appName = appLabel(this, pkg),
                     lockTitle = Prefs.getLockTitle(this),
                     lockEmoji = Prefs.getLockEmoji(this),
                     wallpaperUri = Prefs.getWallpaperUri(this),
@@ -96,7 +101,8 @@ class LockActivity : FragmentActivity() {
                     },
                     onFingerprint = { biometricError = null; showBiometricPrompt() },
                     onCancel = { goHome() }
-                )
+                    )
+                }
             }
         }
     }
@@ -158,7 +164,7 @@ class LockActivity : FragmentActivity() {
 
 @Composable
 private fun LockScreen(
-    packageName: String,
+    appName: String,
     lockTitle: String,
     lockEmoji: String,
     wallpaperUri: String?,
@@ -171,7 +177,7 @@ private fun LockScreen(
     onFingerprint: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun submitAfterInput(newInput: String) {
@@ -209,7 +215,7 @@ private fun LockScreen(
                         Spacer(Modifier.height(14.dp))
                         Text(lockTitle, color = GlassText, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(6.dp))
-                        Text(packageName.substringAfterLast('.'), color = GlassTextMuted, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        Text(appName, color = GlassTextMuted, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(22.dp))
 
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -274,4 +280,12 @@ private fun LockScreen(
             }
         }
     }
+}
+
+private fun appLabel(context: Context, packageName: String?): String {
+    if (packageName.isNullOrBlank()) return "App"
+    return runCatching {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+    }.getOrDefault(packageName.substringAfterLast('.'))
 }

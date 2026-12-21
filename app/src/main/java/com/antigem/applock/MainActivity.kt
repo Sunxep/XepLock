@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -111,8 +114,6 @@ data class AppEntry(
 
 class MainActivity : FragmentActivity() {
 
-    private var appUnlocked by mutableStateOf(false)
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -121,6 +122,7 @@ class MainActivity : FragmentActivity() {
         )
         setContent {
             AppLockTheme {
+                var appUnlocked by rememberSaveable { mutableStateOf(false) }
                 Crossfade(
                     targetState = appUnlocked,
                     animationSpec = tween(durationMillis = 220),
@@ -373,8 +375,8 @@ private fun MainScreen(
     var lockTitle by remember { mutableStateOf(Prefs.getLockTitle(context)) }
     var lockEmoji by remember { mutableStateOf(Prefs.getLockEmoji(context)) }
     var pendingWallpaperUri by remember { mutableStateOf<String?>(null) }
-    var showSystemApps by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var showSystemApps by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var toast by remember { mutableStateOf<String?>(null) }
     var enrollRequested by remember { mutableStateOf(false) }
     var pendingFingerprintConfirm by remember { mutableStateOf(false) }
@@ -384,9 +386,12 @@ private fun MainScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
             try {
-                val file = File(context.filesDir, "lock_wallpaper.img")
+                val file = File(context.filesDir, "lock_wallpaper_${System.currentTimeMillis()}.img")
                 val input = context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Cannot read image")
                 input.use { inputStream -> FileOutputStream(file).use { output -> inputStream.copyTo(output) } }
+                context.filesDir.listFiles()?.forEach { old ->
+                    if (old.name.startsWith("lock_wallpaper") && old.absolutePath != file.absolutePath) old.delete()
+                }
                 withContext(Dispatchers.Main) {
                     wallpaperScale = 1f
                     wallpaperOffsetY = 0f
@@ -402,16 +407,21 @@ private fun MainScreen(
         if (toast != null) { delay(2200); toast = null }
     }
 
-    fun refreshApps(includeSystem: Boolean = showSystemApps) {
+    fun refreshApps(includeSystem: Boolean = showSystemApps, silent: Boolean = false) {
         scope.launch {
-            if (apps.isEmpty()) loading = true
+            if (!silent && apps.isEmpty()) loading = true
             try {
-                apps = loadApps(context, includeSystem)
+                val fresh = loadApps(context, includeSystem)
+                if (!silent || fresh.map { it.packageName } != apps.map { it.packageName }) {
+                    apps = fresh
+                }
             } catch (e: Exception) {
-                apps = emptyList()
-                toast = "Could not load apps: ${e.message ?: "unknown error"}"
+                if (!silent) {
+                    apps = emptyList()
+                    toast = "Could not load apps: ${e.message ?: "unknown error"}"
+                }
             } finally {
-                loading = false
+                if (!silent) loading = false
             }
         }
     }
@@ -443,6 +453,8 @@ private fun MainScreen(
                 if (!hasLoadedApps) {
                     hasLoadedApps = true
                     refreshApps(currentShowSystemApps)
+                } else {
+                    refreshApps(currentShowSystemApps, silent = true)
                 }
                 refreshSettings()
             }
@@ -493,7 +505,7 @@ private fun MainScreen(
         })
     }
     pendingWallpaperUri?.let { uri ->
-        WallpaperPreviewDialog(uri = uri, initialScale = wallpaperScale, initialOffsetY = wallpaperOffsetY,
+        WallpaperPreviewDialog(uri = uri, initialScale = wallpaperScale, initialOffsetY = wallpaperOffsetY, lockTitle = lockTitle, lockEmoji = lockEmoji,
             onUse = { scale, offsetY ->
                 Prefs.setWallpaperUri(context, uri); Prefs.setWallpaperDimensions(context, scale, offsetY)
                 wallpaperUri = uri; wallpaperScale = scale; wallpaperOffsetY = offsetY; pendingWallpaperUri = null
@@ -522,9 +534,15 @@ private fun MainScreen(
                     GlassPanel(strong = true, contentPadding = PaddingValues(20.dp), modifier = Modifier.fillMaxWidth()) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.10f)).border(1.dp, GlassBorder, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = GlassAccent, modifier = Modifier.size(28.dp))
-                                }
+                                Image(
+                                    painter = painterResource(R.drawable.ic_launcher_logo),
+                                    contentDescription = "XepLock logo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xFFD8DBE4))
+                                )
                                 Spacer(Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("XepLock", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = GlassText)
@@ -742,7 +760,6 @@ private fun AppGlassRow(app: AppEntry, modifier: Modifier = Modifier, onToggle: 
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(app.label, color = GlassText, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(app.packageName, color = GlassTextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
         Switch(
             checked = app.isLocked,
@@ -845,6 +862,8 @@ private fun WallpaperPreviewDialog(
     uri: String,
     initialScale: Float,
     initialOffsetY: Float,
+    lockTitle: String,
+    lockEmoji: String,
     onUse: (Float, Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -860,8 +879,8 @@ private fun WallpaperPreviewDialog(
                     WallpaperImage(uri = uri, scale = scale, offsetY = offsetY, modifier = Modifier.fillMaxSize())
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Black.copy(alpha = 0.55f)))))
                     Column(modifier = Modifier.align(Alignment.BottomStart).padding(14.dp)) {
-                        Text("🔒", fontSize = 28.sp)
-                        Text("App Locked", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(lockEmoji, fontSize = 28.sp)
+                        Text(lockTitle, color = Color.White, fontWeight = FontWeight.Bold)
                         Text("Preview", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
                     }
                 }
