@@ -13,6 +13,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.Image
@@ -103,7 +105,7 @@ import java.util.concurrent.Executor
 data class AppEntry(
     val label: String,
     val packageName: String,
-    val icon: android.graphics.drawable.Drawable,
+    val icon: androidx.compose.ui.graphics.ImageBitmap,
     val isLocked: Boolean,
 )
 
@@ -119,26 +121,32 @@ class MainActivity : FragmentActivity() {
         )
         setContent {
             AppLockTheme {
-                if (!appUnlocked) {
-                    if (Prefs.isAppPasswordSet(this@MainActivity)) {
-                        AppGate(
-                            expectedPassword = Prefs.getAppPassword(this@MainActivity),
-                            onUnlock = { appUnlocked = true }
-                        )
+                Crossfade(
+                    targetState = appUnlocked,
+                    animationSpec = tween(durationMillis = 220),
+                    label = "unlock"
+                ) { unlocked ->
+                    if (!unlocked) {
+                        if (Prefs.isAppPasswordSet(this@MainActivity)) {
+                            AppGate(
+                                expectedPassword = Prefs.getAppPassword(this@MainActivity),
+                                onUnlock = { appUnlocked = true }
+                            )
+                        } else {
+                            FirstRunPasswordScreen(
+                                onSave = { password ->
+                                    Prefs.setAppPassword(this@MainActivity, password)
+                                    appUnlocked = true
+                                }
+                            )
+                        }
                     } else {
-                        FirstRunPasswordScreen(
-                            onSave = { password ->
-                                Prefs.setAppPassword(this@MainActivity, password)
-                                appUnlocked = true
+                        MainScreen(
+                            onRequestFingerprintConfirm = { onSuccess, onError ->
+                                confirmFingerprint(onSuccess, onError)
                             }
                         )
                     }
-                } else {
-                    MainScreen(
-                        onRequestFingerprintConfirm = { onSuccess, onError ->
-                            confirmFingerprint(onSuccess, onError)
-                        }
-                    )
                 }
             }
         }
@@ -370,6 +378,7 @@ private fun MainScreen(
     var toast by remember { mutableStateOf<String?>(null) }
     var enrollRequested by remember { mutableStateOf(false) }
     var pendingFingerprintConfirm by remember { mutableStateOf(false) }
+    var hasLoadedApps by remember { mutableStateOf(false) }
 
     val wallpaperLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -395,7 +404,7 @@ private fun MainScreen(
 
     fun refreshApps(includeSystem: Boolean = showSystemApps) {
         scope.launch {
-            loading = true
+            if (apps.isEmpty()) loading = true
             try {
                 apps = loadApps(context, includeSystem)
             } catch (e: Exception) {
@@ -431,7 +440,10 @@ private fun MainScreen(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (currentEnrollRequested) onEnrollReturned()
-                refreshApps(currentShowSystemApps)
+                if (!hasLoadedApps) {
+                    hasLoadedApps = true
+                    refreshApps(currentShowSystemApps)
+                }
                 refreshSettings()
             }
         }
@@ -489,7 +501,9 @@ private fun MainScreen(
             }, onDismiss = { pendingWallpaperUri = null })
     }
 
-    val filtered = apps.filter { it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true) }
+    val filtered = remember(apps, query) {
+        apps.filter { it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true) }
+    }
     val lockedCount = apps.count { it.isLocked }
 
     Scaffold(containerColor = Color.Transparent) { inner ->
@@ -629,7 +643,7 @@ private fun MainScreen(
                     item { GlassPanel(modifier = Modifier.fillMaxWidth()) { Text("No apps found. Try search or turn on System to show more apps.", color = GlassTextMuted, modifier = Modifier.padding(4.dp)) } }
                 } else {
                     items(filtered, key = { it.packageName }) { app ->
-                        AppGlassRow(app = app, onToggle = { locked ->
+                        AppGlassRow(app = app, modifier = Modifier.animateItem(), onToggle = { locked ->
                             if (!pinSet) { showPinDialog = true } else {
                                 Prefs.setLocked(context, app.packageName, locked)
                                 apps = apps.map { if (it.packageName == app.packageName) it.copy(isLocked = locked) else it }
@@ -656,11 +670,14 @@ private fun MainScreen(
 
 @Composable
 private fun StatPill(label: String, value: String, modifier: Modifier = Modifier, accent: Color = GlassAccent) {
-    GlassPanel(modifier = modifier, shape = RoundedCornerShape(20.dp), contentPadding = PaddingValues(12.dp)) {
-        Column {
-            Text(value, color = accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Text(label, color = GlassTextMuted, style = MaterialTheme.typography.bodySmall)
-        }
+    Column(
+        modifier = modifier
+            .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(18.dp))
+            .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(value, color = accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Text(label, color = GlassTextMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -712,22 +729,26 @@ private fun GlassFieldSimple(value: String, onValue: (String) -> Unit, label: St
 }
 
 @Composable
-private fun AppGlassRow(app: AppEntry, onToggle: (Boolean) -> Unit) {
-    GlassPanel(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), contentPadding = PaddingValues(12.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val bmp = remember(app.packageName) { app.icon.toBitmap(96, 96).asImageBitmap() }
-            Image(bitmap = bmp, contentDescription = app.label, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)))
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(app.label, color = GlassText, fontWeight = FontWeight.Medium, maxLines = 1)
-                Text(app.packageName, color = GlassTextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-            }
-            Switch(
-                checked = app.isLocked,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(checkedThumbColor = GlassAccent, checkedTrackColor = GlassAccent.copy(alpha = 0.25f))
-            )
+private fun AppGlassRow(app: AppEntry, modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(20.dp))
+            .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(bitmap = app.icon, contentDescription = app.label, modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)))
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(app.label, color = GlassText, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(app.packageName, color = GlassTextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
+        Switch(
+            checked = app.isLocked,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(checkedThumbColor = GlassAccent, checkedTrackColor = GlassAccent.copy(alpha = 0.25f))
+        )
     }
 }
 
@@ -867,15 +888,20 @@ private suspend fun loadApps(context: Context, includeSystem: Boolean): List<App
     withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val locked = Prefs.getLockedPackages(context)
-        val fallbackIcon = context.getDrawable(android.R.drawable.sym_def_app_icon)
-            ?: android.graphics.drawable.ColorDrawable(android.graphics.Color.GRAY)
+        val fallbackBitmap = runCatching {
+            (context.getDrawable(android.R.drawable.sym_def_app_icon)
+                ?: android.graphics.drawable.ColorDrawable(android.graphics.Color.GRAY))
+                .toBitmap(96, 96)
+                .asImageBitmap()
+        }.getOrElse { androidx.compose.ui.graphics.ImageBitmap(1, 1) }
 
         fun entryOf(packageName: String, label: String, loadIcon: () -> android.graphics.drawable.Drawable): AppEntry? =
             runCatching {
                 AppEntry(
                     label = label.ifBlank { packageName },
                     packageName = packageName,
-                    icon = safeIcon(loadIcon, fallbackIcon),
+                    icon = runCatching { loadIcon().toBitmap(96, 96).asImageBitmap() }
+                        .getOrDefault(fallbackBitmap),
                     isLocked = locked.contains(packageName)
                 )
             }.getOrNull()
@@ -912,11 +938,6 @@ private suspend fun loadApps(context: Context, includeSystem: Boolean): List<App
             .distinctBy { it.packageName }
             .sortedWith(compareBy({ !it.isLocked }, { it.label.lowercase() }))
     }
-
-private fun safeIcon(
-    load: () -> android.graphics.drawable.Drawable,
-    fallback: android.graphics.drawable.Drawable,
-): android.graphics.drawable.Drawable = runCatching(load).getOrDefault(fallback)
 
 private fun isAccessibilityEnabled(context: Context): Boolean {
     val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
