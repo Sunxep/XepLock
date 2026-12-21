@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -112,7 +113,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
             AppLockTheme {
                 if (!appUnlocked) {
@@ -489,8 +493,17 @@ private fun MainScreen(
     val lockedCount = apps.count { it.isLocked }
 
     Scaffold(containerColor = Color.Transparent) { inner ->
-        LiquidBackground(modifier = Modifier.fillMaxSize().padding(inner)) {
-            LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LiquidBackground(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = inner.calculateTopPadding() + 16.dp,
+                    bottom = inner.calculateBottomPadding() + 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 item {
                     GlassPanel(strong = true, contentPadding = PaddingValues(20.dp), modifier = Modifier.fillMaxWidth()) {
                         Column {
@@ -629,7 +642,9 @@ private fun MainScreen(
 
             if (toast != null) {
                 GlassPanel(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = inner.calculateBottomPadding() + 16.dp),
                     strong = true,
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
